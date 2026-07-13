@@ -108,9 +108,14 @@ foreach ($pr in (Get-Printer -ErrorAction SilentlyContinue)) {
     }
 }
 
-# --- snel klaar als alles al bestaat ---
-$missing = $Printers | Where-Object { -not (Get-Printer -Name $_.Name -ErrorAction SilentlyContinue) }
-if (-not $missing) { Write-Host "Alle printers al aanwezig."; Set-DefaultForUser $Default; exit 0 }
+# --- snel klaar als alles al bestaat MET DE JUISTE DRIVER ---
+# FIX 13/07: bestaat de wachtrij wel maar op een verkeerde/driverloze driver
+# (bv. 'Microsoft IPP Class Driver'), dan telt ze als 'te doen' -> wordt herbouwd.
+$missing = $Printers | Where-Object {
+    $q = Get-Printer -Name $_.Name -ErrorAction SilentlyContinue
+    (-not $q) -or ($q.DriverName -ne $_.Drv)
+}
+if (-not $missing) { Write-Host "Alle printers al aanwezig met juiste driver."; Set-DefaultForUser $Default; exit 0 }
 
 # --- drivers downloaden + installeren ---
 $tmp = Join-Path $env:TEMP 'devooght_drv'
@@ -143,7 +148,12 @@ foreach ($p in $Printers) {
     # SNMP uit via WMI (Set-PrinterPort bestaat niet op deze build)
     Get-WmiObject Win32_TCPIPPrinterPort -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $port } | ForEach-Object { $_.SNMPEnabled = $false; $_.Put() | Out-Null }
 
-    if (Get-Printer -Name $p.Name -ErrorAction SilentlyContinue) { Write-Host "OK (bestond): $($p.Name)"; continue }
+    $exist = Get-Printer -Name $p.Name -ErrorAction SilentlyContinue
+    if ($exist -and $exist.DriverName -eq $p.Drv) { Write-Host "OK (bestond, juiste driver): $($p.Name)"; continue }
+    if ($exist) {
+        Remove-Printer -Name $p.Name -ErrorAction SilentlyContinue
+        Write-Host "  ~ herbouw: '$($p.Name)' had verkeerde driver '$($exist.DriverName)' -> '$($p.Drv)'"
+    }
     if (-not (Get-PrinterDriver -Name $p.Drv -ErrorAction SilentlyContinue)) { $fail++; Write-Host "!! driver mist voor $($p.Name)"; continue }
     try {
         Add-Printer -Name $p.Name -DriverName $p.Drv -PortName $port -Location $p.Loc -ErrorAction Stop
